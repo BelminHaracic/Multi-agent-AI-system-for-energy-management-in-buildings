@@ -1,24 +1,25 @@
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
-from collections import Counter  # ✅ Counter je ovdje
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BASE_DIR))
 
-from utils.db_helper import connect, get_all_building_ids, get_latest_timestamp
+from utils.db_helper import (
+    connect,
+    get_all_building_ids,
+    ensure_pipeline_progress,
+    get_or_init_anchor,
+    step_anchor_back,
+)
 from agents.data_monitor import data_monitor_node
 
-with connect() as conn:
-    buildings = get_all_building_ids(conn)
+PIPELINE_NAME = "data_monitor_backfill"
+STEP_HOURS = 24
 
-for bid in buildings:
-    with connect() as conn:
-        anchor = get_latest_timestamp(conn, bid)  # offline “now”
-
-    state = {
-        "timestamp": anchor or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "building_id": bid,
+def make_state(building_id: str, anchor_ts: str):
+    return {
+        "timestamp": anchor_ts,
+        "building_id": building_id,
         "sensor_data": {},
         "validated_data": {},
         "anomalies": [],
@@ -29,24 +30,29 @@ for bid in buildings:
         "errors": [],
     }
 
-    out = data_monitor_node(state)
+if __name__ == "__main__":
+    with connect() as conn:
+        ensure_pipeline_progress(conn)
+        buildings = get_all_building_ids(conn)
 
-    print(f"\n=== {bid} @ {state['timestamp']} ===")
-    print("EVENTS:", len(out["anomalies"]))
-    print("BY_CATEGORY:", {
-        "data_quality": sum(1 for a in out["anomalies"] if a.get("category") == "data_quality"),
-        "operational": sum(1 for a in out["anomalies"] if a.get("category") == "operational"),
-    })
+    for bid in buildings:
+        with connect() as conn:
+            anchor = get_or_init_anchor(conn, PIPELINE_NAME, bid)
 
-    print("EXECUTION_LOG:")
-    for line in out["execution_log"]:
-        print(" -", line)
+        state = make_state(bid, anchor)
+        out = data_monitor_node(state)
 
-    types = Counter(a.get("type") for a in out["anomalies"])
-    print("EVENT_TYPES:", dict(types))
+        print(f"\n=== {bid} @ {anchor} ===")
+        print("ANOMALIES:", len(out["anomalies"]))
+        print("LOG:")
+        for line in out["execution_log"]:
+            print(" -", line)
+        if out["errors"]:
+            print("ERRORS:", out["errors"])
+            continue  # ne pomjeraj anchor ako je fail
 
-    for a in out["anomalies"][:10]:
-        print(a.get("timestamp"), a.get("unit_id"), a.get("type"), a.get("value"), a.get("details"))
+        # ✅ pomjeri anchor 24h unazad za sljedeći run
+        with connect() as conn:
+            next_anchor = step_anchor_back(conn, PIPELINE_NAME, bid, hours=STEP_HOURS)
 
-    if out["errors"]:
-        print("ERRORS:", out["errors"])
+        print(f"NEXT_ANCHOR (next run): {next_anchor}")

@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+db/*.db
+db/*.db-journal
+
+exports/*.csv
+
+models/*.pkl
+
+.env
+.venv/
+venv/
